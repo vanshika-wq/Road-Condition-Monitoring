@@ -1,21 +1,22 @@
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
 
-# Ultralytics training outputs
+# Training & inference outputs
 runs/
-
-# Large model files
-*.pt
+outputs/
 *.onnx
 
-# Python environments
+# Datasets & large weights (keep baseline/best.pt if tracked)
+datasets/
+rdd4/
+*.pt
+!baseline/best.pt
+
+# Environments & IDE
 venv/
 .venv/
-
-# Jupyter
 .ipynb_checkpoints/
-
-# VS Code
 .vscode/
 freqmamba_rdd/*_backup.py

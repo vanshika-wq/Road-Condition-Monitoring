@@ -1,0 +1,6 @@
+variant,display_name,DAT,Slim-neck,MPDIoU,precision,recall,mAP50,mAP50_95,D00,D10,D20,D40,params_m,weights_mb,fps_t4
+baseline,YOLOv8n (Baseline),-,-,-,0.621,0.554,0.591,0.301,0.65,0.573,0.674,0.467,3.01,6.25,263.0
+dat,+DAT (C2f_DAttn),Yes,-,-,,,,,,,,,,,
+slim,+Slim-neck (GSConv+VoVGSCSP),-,Yes,-,,,,,,,,,,,
+mpdiou,+MPDIoU,-,-,Yes,,,,,,,,,,,
+final,Final (+DAT +Slim-neck +MPDIoU),Yes,Yes,Yes,,,,,,,,,,,

@@ -6,6 +6,7 @@ __pycache__/
 # Training & inference outputs
 runs/
 outputs/
+Ultralytics/
 *.onnx
 
 # Datasets & large weights (keep baseline/best.pt if tracked)

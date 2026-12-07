@@ -1,0 +1,179 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+
+\begin{document}
+
+\title{Road Condition Monitoring Using Vision Sensors: Improved YOLOv8n with Deformable Attention, Slim-Neck, and MPDIoU Loss}
+
+\author{
+\IEEEauthorblockN{1\textsuperscript{st} Author Name (Student)}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering} \\
+\textit{Your University / Institute Name}\\
+City, India \\
+email@university.edu}
+\and
+\IEEEauthorblockN{2\textsuperscript{nd} Mentor / Guide Name}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering} \\
+\textit{Your University / Institute Name}\\
+City, India \\
+guide@university.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Automated road surface inspection is essential for preventive pavement maintenance and traffic safety, yet real-time detection of fine cracks and potholes remains difficult on edge and CPU-only hardware due to irregular damage geometry, background road texture, and tight compute budgets. In this paper, we present an end-to-end road condition monitoring system built on an improved YOLOv8n architecture and a real-time monitoring dashboard. Following Jiang (2024), we enhance YOLOv8n with three targeted modifications: (1) a Deformable Attention C2f block (\texttt{C2f\_DAttn}) preceding SPPF in the backbone to adaptively sample elongated and irregular crack features; (2) a Slim-neck feature fusion pathway using Ghost-Shuffle Convolution (\texttt{GSConv}) and \texttt{VoVGSCSP} blocks to reduce parameter count and neck complexity; and (3) Minimum Point Distance IoU (\texttt{MPDIoU}) bounding-box regression loss for tighter corner localization. We evaluate our models on a curated 4-class RDD2022 benchmark (D00 longitudinal crack, D10 transverse crack, D20 alligator crack, and D40 pothole; 21,161 training, 4,502 validation, and 4,561 test images, excluding Norway) under identical 50-epoch Tesla T4 training settings. On the test split, the YOLOv8n baseline achieves 0.591 mAP@50, 0.301 mAP@50--95, and 263.0 FPS (3.01M parameters, 6.25 MB weights), matching the expected per-class difficulty ordering (D20 $>$ D00 $>$ D10 $>$ D40). Furthermore, we integrate an operational Part~B monitoring pipeline featuring weighted area-based severity scoring (Good/Fair/Poor), timestamped CSV/SQLite logging, optional GPS track mapping, and a deployed Streamlit web interface capable of CPU-only execution.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Road Damage Detection, YOLOv8, Deformable Attention, Slim-Neck, GSConv, MPDIoU, RDD2022, Road Condition Monitoring.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Road surface distresses such as longitudinal cracks, transverse cracks, alligator cracking, and potholes degrade ride quality, accelerate structural pavement failure, and pose severe safety hazards. Manual visual road surveys are slow, labor-intensive, and subjective, whereas specialized laser-profiler vehicles are prohibitively expensive for frequent municipal deployment. Vision-based road monitoring using dashcams, smartphones, or low-cost cameras combined with deep object detectors offers a scalable alternative.
+
+One-stage detectors in the YOLO family provide strong speed-accuracy trade-offs, making them attractive for road inspection. However, standard convolutional backbones use fixed rectangular sampling grids that struggle with thin, crooked, and fragmented pavement cracks, while standard Feature Pyramid / Path Aggregation necks add substantial parameter overhead. In addition, conventional Complete IoU (CIoU) regression becomes insensitive when predicted and ground-truth boxes share similar aspect ratios but differ in scale or corner alignment.
+
+Motivated by Jiang~\cite{jiang2024}, this work implements and critically evaluates three architectural and optimization improvements over YOLOv8n on the RDD2022 dataset~\cite{arya2022rdd2022}, alongside a complete deployable monitoring system:
+\begin{itemize}
+    \item \textbf{Deformable Attention (\texttt{C2f\_DAttn}):} Replaces the final backbone \texttt{C2f} stage before \texttt{SPPF} with deformable sampling attention (\texttt{BottleneckDA}) so receptive fields adapt to elongated crack geometry.
+    \item \textbf{Slim-Neck (\texttt{GSConv} + \texttt{VoVGSCSP}):} Replaces neck downsampling convolutions with \texttt{GSConv} and neck \texttt{C2f} blocks with \texttt{VoVGSCSP}, reducing total parameters from 3.012M to 2.640M (including DAT).
+    \item \textbf{MPDIoU Loss:} Replaces CIoU box regression with Minimum Point Distance IoU (\texttt{MPDIoU}), directly minimizing normalized top-left and bottom-right corner distances.
+    \item \textbf{End-to-End Monitoring Pipeline:} Adds a severity scoring engine, timestamped CSV and SQLite persistence, GPS track association, and a live Streamlit web dashboard runnable on CPU hardware.
+\end{itemize}
+
+\section{Related Work}
+Early automated pavement inspection relied on handcrafted edge filters, thresholding, and classical texture descriptors, which fail under shadows, oil stains, and varying illumination. Deep CNN detectors substantially improved robustness: Faster R-CNN achieved high accuracy at lower frame rates, while SSD and YOLO variants enabled real-time dashcam inference. The RDD2020 and RDD2022 benchmarks~\cite{arya2022rdd2022} standardized multi-country evaluation across crack and pothole categories.
+
+To better capture long-range and irregular road defects, attention mechanisms (SE, CBAM, Coordinate Attention) and deformable convolutions/attention have been introduced into YOLO backbones. On the efficiency side, Li et al.~\cite{li2022gsconv} proposed Slim-neck using \texttt{GSConv} and \texttt{VoVGSCSP} to preserve dense feature representation at lower neck FLOPs. For bounding-box regression, Ma and Xu~\cite{ma2023mpdiou} introduced \texttt{MPDIoU} to overcome aspect-ratio degeneracy in CIoU. Jiang~\cite{jiang2024} combined these three ideas on YOLOv8n; our work provides a reproducible Ultralytics implementation, controlled 50-epoch ablation protocol, critical verification of equations reported in~\cite{jiang2024}, and an operational road condition monitoring application.
+
+\section{Methodology}
+
+\subsection{Overall Network Architecture}
+Our detector follows the YOLOv8n backbone-neck-head topology configured for 4 road damage classes (\texttt{nc=4}, depth multiplier $0.33$, width multiplier $0.25$). The input image ($640\times 640$) passes through five convolutional/C2f stages (\texttt{P1}--\texttt{P5}). At backbone layer~8 (immediately before \texttt{SPPF}), the standard \texttt{C2f} block is replaced with \texttt{C2f\_DAttn}. In the PAN-FPN neck, upsampling fusion and downsampling paths replace standard \texttt{C2f} modules with \texttt{VoVGSCSP} and downsampling \texttt{Conv} layers with \texttt{GSConv}, feeding the decoupled \texttt{Detect} head across scales \texttt{P3}, \texttt{P4}, and \texttt{P5}.
+
+\subsection{Deformable Attention Block (\texttt{C2f\_DAttn})}
+Standard self-attention incurs quadratic complexity over spatial locations, whereas standard $3\times 3$ convolutions sample fixed grids. Inside \texttt{C2f\_DAttn}, each bottleneck (\texttt{BottleneckDA}) executes:
+\begin{equation}
+    \mathbf{y} = \mathbf{x} + \mathrm{Conv}_{3\times 3}\big(\mathrm{DeformAttn}(\mathrm{Conv}_{3\times 3}(\mathbf{x}))\big)
+\end{equation}
+where $\mathrm{DeformAttn}$ predicts $n_{\text{heads}}\times n_{\text{points}}\times 2$ spatial sampling offsets via a $3\times 3$ convolution (\texttt{offset\_proj}), samples features from projected values via bilinear \texttt{grid\_sample} around a normalized $[-1, 1]$ coordinate meshgrid, averages across sampling points per head, and fuses heads through a $1\times 1$ output projection. Placing \texttt{C2f\_DAttn} at layer~8 ($20\times 20$ feature map) captures multi-head deformable context at low computational overhead (adding only $+0.069$M parameters over baseline).
+
+\subsection{Slim-Neck (\texttt{GSConv} and \texttt{VoVGSCSP})}
+In the detection neck, spatial resolution decreases while channel depth increases, making standard convolutions expensive. \texttt{GSConv} splits output channels $C_2$ into two halves: $C_2/2$ channels are produced by a standard convolution and the remaining $C_2/2$ by a $5\times 5$ depthwise convolution, followed by channel shuffle across the two branches so channel information mixes efficiently. \texttt{GSBottleneck} stacks two \texttt{GSConv} layers with a $1\times 1$ residual shortcut, and \texttt{VoVGSCSP} wraps \texttt{GSBottleneck} in a cross-stage partial block replacing neck \texttt{C2f} modules. With width and depth scaling enabled in Ultralytics \texttt{parse\_model}, Slim-neck reduces YOLOv8n parameters from 3.012M to 2.571M (and 2.640M when combined with \texttt{C2f\_DAttn}).
+
+\subsection{MPDIoU Bounding-Box Loss}
+For predicted box $B_{\text{prd}}=(x_1^p, y_1^p, x_2^p, y_2^p)$ and ground-truth box $B_{\text{gt}}=(x_1^g, y_1^g, x_2^g, y_2^g)$ on an image of width $w$ and height $h$, let $d_1^2$ and $d_2^2$ denote the squared Euclidean distances between top-left and bottom-right corners:
+\begin{align}
+    d_1^2 &= (x_1^p - x_1^g)^2 + (y_1^p - y_1^g)^2 \\
+    d_2^2 &= (x_2^p - x_2^g)^2 + (y_2^p - y_2^g)^2 \\
+    \mathrm{MPDIoU} &= \mathrm{IoU} - \frac{d_1^2}{w^2 + h^2} - \frac{d_2^2}{w^2 + h^2} \\
+    \mathcal{L}_{\mathrm{MPDIoU}} &= 1 - \mathrm{MPDIoU}
+\end{align}
+In Ultralytics, box predictions inside \texttt{BboxLoss} are stored in anchor-stride coordinates; our patched loss rescales foreground predicted and target boxes by their anchor strides to image pixel coordinates before computing $\mathrm{MPDIoU}$ against $(w, h)$. An environment flag (\texttt{RCM\_USE\_MPDIOU}) switches cleanly between standard CIoU and MPDIoU without altering classification (BCE) or Distribution Focal Loss (DFL).
+
+\subsection{Part B: Road Condition Monitoring System}
+To bridge model predictions with actionable road maintenance analytics, we implement a modular monitoring layer:
+\begin{enumerate}
+    \item \textbf{Weighted Severity Scoring:} For each frame with area $A_{\text{frame}}$ and detected boxes $\{b_i\}$ of class $c_i$, we compute a normalized severity score $S \in [0, 100]$:
+    \begin{equation}
+        S = \min\!\left(100,\; 500 \sum_{i} w_{c_i}\,\frac{\mathrm{Area}(b_i)}{A_{\text{frame}}}\right)
+    \end{equation}
+    where hazard weights are $w_{\text{D00}}=1.0$, $w_{\text{D10}}=1.2$, $w_{\text{D20}}=1.8$, and $w_{\text{D40}}=3.0$ (highest priority for potholes). Road condition is categorized as \textbf{Good} ($S < 15$), \textbf{Fair} ($15 \le S < 45$), or \textbf{Poor} ($S \ge 45$).
+    \item \textbf{Persistence and GPS Mapping:} Frame-level counts, area ratios, severity scores, and condition labels are logged to CSV and a relational SQLite database (\texttt{sessions} and \texttt{frame\_logs} tables). When a GPS track CSV (\texttt{timestamp, lat, lon}) is supplied, detections are matched to the nearest timestamp.
+    \item \textbf{Interactive Web Dashboard:} A Streamlit application supports demo playback, video/image upload, browser camera snapshots, local webcam capture, frame-skipping for CPU responsiveness, timeline charts, interactive maps, and downloadable CSV reports.
+\end{enumerate}
+
+\section{Experimental Setup}
+
+\subsection{Dataset Preparation}
+We use the RDD2022 dataset split (\texttt{RDD\_SPLIT}) containing multi-country road images with YOLO annotations. Class~3 (lane-line blur) is dropped and the remaining four structural damage classes are remapped as $\{0\rightarrow 0\text{ (D00)},\; 1\rightarrow 1\text{ (D10)},\; 2\rightarrow 2\text{ (D20)},\; 4\rightarrow 3\text{ (D40)}\}$. Following common lightweight training practice, Norway images are excluded due to their disproportionately large resolution, yielding \textbf{21,161 training}, \textbf{4,502 validation}, and \textbf{4,561 test} images.
+
+\subsection{Training Protocol and Hardware}
+All ablation variants share identical hyperparameters on a Kaggle Tesla T4 GPU: input resolution $640\times 640$, batch size $32$, $50$ epochs, SGD optimizer with initial learning rate $\mathrm{lr}_0 = 0.01$, cosine learning rate schedule, patience $50$, and fixed random seed $0$. Deployment and monitoring benchmarks run on a CPU-only laptop (Intel Core i5-1235U, 7.7~GB RAM, Windows~11) and Streamlit Community Cloud.
+
+\section{Results and Discussion}
+
+\subsection{Ablation Study and Per-Class Performance}
+Table~\ref{tab:ablation} reports overall detection metrics, parameter counts, disk weight sizes, and Tesla T4 inference speed on the 4,561-image test split, and Table~\ref{tab:perclass} summarizes per-class AP@50. Only completed and verified test runs are populated; pending Kaggle T4 ablation runs are marked as \textit{TBD}.
+
+\begin{table}[htbp]
+\caption{Ablation Results on 4-Class RDD2022 Test Split (50 Epochs, Tesla T4)}
+\label{tab:ablation}
+\centering
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Variant} & \textbf{P} & \textbf{R} & \textbf{mAP50} & \textbf{mAP50-95} & \textbf{Params (M)} & \textbf{Size (MB)} & \textbf{FPS (T4)} \\
+\midrule
+YOLOv8n (Baseline)          & 0.621 & 0.554 & 0.591 & 0.301 & 3.01 & 6.25 & 263.0 \\
++ DAT (\texttt{C2f\_DAttn}) & TBD   & TBD   & TBD   & TBD   & 3.08\textsuperscript{*} & TBD & TBD \\
++ Slim-neck                 & TBD   & TBD   & TBD   & TBD   & 2.57\textsuperscript{*} & TBD & TBD \\
++ MPDIoU                    & TBD   & TBD   & TBD   & TBD   & 3.01\textsuperscript{*} & TBD & TBD \\
+Final (DAT+Slim+MPDIoU)     & TBD   & TBD   & TBD   & TBD   & 2.64\textsuperscript{*} & TBD & TBD \\
+\bottomrule
+\end{tabular}
+}
+\vspace{2pt}
+\footnotesize{\textsuperscript{*}Parameter counts verified from YAML model instantiation in PyTorch; test metrics marked TBD await Kaggle T4 runs.}
+\end{table}
+
+\begin{table}[htbp]
+\caption{Per-Class AP@50 on 4-Class RDD2022 Test Split}
+\label{tab:perclass}
+\centering
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Variant} & \textbf{D00} & \textbf{D10} & \textbf{D20} & \textbf{D40} & \textbf{mAP50} \\
+\midrule
+YOLOv8n (Baseline)          & 0.650 & 0.573 & 0.674 & 0.467 & 0.591 \\
++ DAT (\texttt{C2f\_DAttn}) & TBD   & TBD   & TBD   & TBD   & TBD \\
++ Slim-neck                 & TBD   & TBD   & TBD   & TBD   & TBD \\
++ MPDIoU                    & TBD   & TBD   & TBD   & TBD   & TBD \\
+Final (DAT+Slim+MPDIoU)     & TBD   & TBD   & TBD   & TBD   & TBD \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On the 4,561-image test set, the 50-epoch YOLOv8n baseline attains 0.591 mAP@50 and preserves the exact per-class AP ordering reported in~\cite{jiang2024}: $\text{D20 (0.674)} > \text{D00 (0.650)} > \text{D10 (0.573)} > \text{D40 (0.467)}$. The lower absolute score compared to Jiang's 300-epoch baseline (0.618 mAP@50) reflects the 50-epoch compute budget, exclusion of Norway, and split differences.
+
+\subsection{Observations and Base-Paper Discrepancies}
+During implementation and verification against the Ultralytics YOLOv8 codebase, we identified four technical discrepancies in the reference paper~\cite{jiang2024}:
+\begin{enumerate}
+    \item \textbf{Loss Formulation:} Jiang~\cite{jiang2024} states that YOLOv8 employs Varifocal Loss (VFL), whereas Ultralytics YOLOv8 uses Binary Cross-Entropy (BCE) for classification paired with CIoU and Distribution Focal Loss (DFL) for box regression.
+    \item \textbf{GSConv Expansion:} The textual expansion of GSConv in~\cite{jiang2024} diverges from the original Slim-neck design~\cite{li2022gsconv}; our implementation follows the canonical dense-plus-depthwise channel-shuffle formulation.
+    \item \textbf{MPDIoU Denominator Typo:} Equation~(5) in~\cite{jiang2024} prints $2h^2 + w^2$ in the denominator, whereas the original MPDIoU formulation~\cite{ma2023mpdiou} uses $w^2 + h^2$. We implement the correct $w^2 + h^2$ normalization and verify it against hand-computed unit tests.
+    \item \textbf{Parameter Unit Ambiguity:} The paper reports model complexity under the column ``Parm (MB)'' without separating parameter counts from serialized checkpoint size. To avoid ambiguity, we report parameter counts (M), weight sizes (MB), and T4 FPS separately.
+\end{enumerate}
+
+\section{Conclusion and Future Work}
+We designed, implemented, and deployed an end-to-end road condition monitoring framework combining YOLOv8n enhancements (\texttt{C2f\_DAttn}, Slim-neck, and \texttt{MPDIoU}) with a practical severity scoring, logging, and web visualization system. Unit tests verify module tensor shapes, YAML scaling, MPDIoU correctness, and monitoring persistence, while the Streamlit web application runs cleanly in cloud and local CPU environments. Future work includes completing all remaining 50-epoch Kaggle T4 ablation runs to populate the final comparative tables, extending training to 150--300 epochs, and evaluating domain adaptation on close-up mobile camera imagery.
+
+\begin{thebibliography}{9}
+\bibitem{jiang2024}
+Y. Jiang, ``Road damage detection and classification using deep neural networks,'' \textit{Discover Applied Sciences}, vol. 6, art. 421, 2024.
+
+\bibitem{arya2022rdd2022}
+D. Arya, H. Maeda, S. K. Ghosh, D. Toshniwal, and Y. Sekimoto, ``RDD2022: A multi-national image dataset for automatic Road Damage Detection,'' \textit{Geoscience Data Journal}, 2022.
+
+\bibitem{li2022gsconv}
+H. Li, J. Li, H. Wei, Z. Liu, Z. Zhan, and Q. Ren, ``Slim-neck by GSConv: A lightweight-design for real-time detector architectures,'' \textit{Journal of Real-Time Image Processing}, 2024.
+
+\bibitem{ma2023mpdiou}
+S. Ma and Y. Xu, ``MPDIoU: A loss for efficient and accurate bounding box regression,'' \textit{arXiv preprint arXiv:2307.07662}, 2023.
+
+\bibitem{ultralytics}
+G. Jocher, A. Chaurasia, and J. Qiu, ``Ultralytics YOLO,'' GitHub repository, 2023--2026. [Online]. Available: \url{https://github.com/ultralytics/ultralytics}
+\end{thebibliography}
+
+\end{document}

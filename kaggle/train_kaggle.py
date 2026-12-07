@@ -306,10 +306,11 @@ def run_training(args: argparse.Namespace) -> Path:
     out_json = out_dir / f"{args.variant}.json"
     out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    # Copy best.pt alongside work_dir/saved_weights for easy Kaggle download
+    # Copy best.pt and result JSON alongside work_dir/saved_weights for easy Kaggle download
     saved_dir = Path(args.work_dir) / "saved_weights"
     saved_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(best_pt, saved_dir / f"{args.variant}_best.pt")
+    shutil.copy2(out_json, saved_dir / f"{args.variant}.json")
 
     print(f"[done] Saved test results to {out_json}")
     print(json.dumps(payload, indent=2))

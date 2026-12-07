@@ -74,11 +74,13 @@ def iter_video_monitoring(
     output_video: str | Path | None = None,
     max_frames: int | None = None,
     session_name: str = "road_run",
+    model=None,
 ) -> Iterator[tuple[np.ndarray, FrameSummary, list[DetectionItem]]]:
     """Stream annotated frames and FrameSummary objects from video or webcam."""
-    from ultralytics import YOLO
+    if model is None:
+        from ultralytics import YOLO
 
-    model = YOLO(str(weights))
+        model = YOLO(str(weights))
     gps_points = load_gps_track(gps_csv) if gps_csv else []
     logger = MonitoringLogger(log_dir, session_name=session_name) if log_dir else None
 

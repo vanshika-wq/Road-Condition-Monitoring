@@ -15,7 +15,13 @@ import streamlit as st
 from infer_video import extract_detections, iter_video_monitoring, resolve_weights
 from monitoring import CLASS_FULL_NAMES, compute_frame_severity, draw_detections_and_hud, summarize_video
 
-st.set_page_config(page_title="Road Condition Monitoring", layout="wide")
+APP_DIR = Path(__file__).resolve().parent
+
+st.set_page_config(
+    page_title="Road Condition Monitoring",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 
 @st.cache_resource
@@ -33,6 +39,14 @@ def ensure_ultralytics_patched() -> bool:
         return False
 
 
+@st.cache_resource
+def load_yolo_model(weights_path: str):
+    """Cache YOLO model in memory across Streamlit reruns (saves RAM on cloud)."""
+    from ultralytics import YOLO
+
+    return YOLO(weights_path)
+
+
 def parse_cli_args() -> argparse.Namespace:
     """Parse optional flags passed after `--` (e.g. `streamlit run app.py -- --demo`)."""
     parser = argparse.ArgumentParser(add_help=False)
@@ -46,17 +60,20 @@ def parse_cli_args() -> argparse.Namespace:
 
 
 def resolve_default_weights(cli_weights: str | None) -> str:
+    if cli_weights:
+        return cli_weights
+    for cand in (APP_DIR / "weights" / "best.pt", APP_DIR / "baseline" / "best.pt"):
+        if cand.exists():
+            return str(cand)
     try:
-        return str(resolve_weights(cli_weights))
+        return str(resolve_weights(None))
     except FileNotFoundError:
-        return "baseline/best.pt"
+        return str(APP_DIR / "baseline" / "best.pt")
 
 
 def run_single_image(image_bgr: np.ndarray, weights_path: str, imgsz: int, conf: float):
     """Run detection + severity scoring on a single BGR image."""
-    from ultralytics import YOLO
-
-    model = YOLO(weights_path)
+    model = load_yolo_model(weights_path)
     preds = model.predict(image_bgr, imgsz=imgsz, conf=conf, device="cpu", verbose=False)
     dets = extract_detections(preds[0], model.names)
     h, w = image_bgr.shape[:2]
@@ -78,10 +95,14 @@ def main() -> None:
         source_mode = st.radio("Input Source", modes, index=0)
 
         weights_path = st.text_input("Model Weights (.pt)", value=resolve_default_weights(cli.weights))
-        st.caption(f"Using `{Path(weights_path).as_posix()}` (use `0.10–0.15` for close-up photos, `0.20–0.25` for dashcam).")
+        st.caption(f"Using `{Path(weights_path).name}` (use `0.10–0.15` for close-up photos, `0.20–0.25` for dashcam).")
         conf_thres = st.slider("Confidence Threshold", min_value=0.05, max_value=0.80, value=float(cli.conf), step=0.01)
         imgsz_opts = [320, 480, 640]
-        imgsz = st.selectbox("Inference Image Size", options=imgsz_opts, index=imgsz_opts.index(cli.imgsz) if cli.imgsz in imgsz_opts else 2)
+        imgsz = st.selectbox(
+            "Inference Image Size",
+            options=imgsz_opts,
+            index=imgsz_opts.index(cli.imgsz) if cli.imgsz in imgsz_opts else 2,
+        )
         skip_frames = st.slider("Skip Frames (CPU speedup)", min_value=1, max_value=5, value=int(cli.skip_frames))
 
         uploaded_video = None
@@ -105,13 +126,14 @@ def main() -> None:
     if stop_clicked:
         st.session_state["stop_requested"] = True
 
-    auto_demo = cli.demo and source_mode == "Demo Video" and not st.session_state.get("demo_ran", False)
-    should_run = run_clicked or auto_demo or (source_mode == "Photo / Browser Camera" and (uploaded_image is not None or camera_snap is not None))
-
     col_video, col_stats = st.columns([3, 2])
     with col_video:
         st.subheader("Annotated Feed")
         frame_slot = st.empty()
+        btn_slot = st.empty()
+        quick_demo_clicked = False
+        if not run_clicked and "last_df" not in st.session_state and source_mode == "Demo Video":
+            quick_demo_clicked = btn_slot.button("Run Demo Video Now", type="primary")
     with col_stats:
         st.subheader("Live Road Condition")
         cond_slot = st.empty()
@@ -125,16 +147,28 @@ def main() -> None:
     map_slot = st.empty()
     report_slot = st.empty()
 
+    auto_demo = cli.demo and source_mode == "Demo Video" and not st.session_state.get("demo_ran", False)
+    should_run = (
+        run_clicked
+        or quick_demo_clicked
+        or auto_demo
+        or (source_mode == "Photo / Browser Camera" and (uploaded_image is not None or camera_snap is not None))
+    )
+
     if not should_run and "last_df" not in st.session_state:
-        frame_slot.info("Select an input source on the left and click **Start Monitoring** (or run Demo Video) to view detections.")
+        frame_slot.info("Click **Run Demo Video Now** below (or choose another source in the sidebar and click **Start Monitoring**).")
 
     if should_run:
+        btn_slot.empty()
         st.session_state["stop_requested"] = False
         if auto_demo:
             st.session_state["demo_ran"] = True
 
-        if not Path(weights_path).exists():
-            st.error(f"Weights file not found: {weights_path}")
+        resolved_weights = Path(weights_path)
+        if not resolved_weights.is_absolute():
+            resolved_weights = APP_DIR / resolved_weights
+        if not resolved_weights.exists():
+            st.error(f"Weights file not found: {resolved_weights}")
             return
 
         if source_mode == "Photo / Browser Camera":
@@ -148,11 +182,11 @@ def main() -> None:
                 st.error("Could not decode the uploaded image.")
                 return
 
-            annotated, summary, dets = run_single_image(img_bgr, weights_path, imgsz, conf_thres)
+            annotated, summary, dets = run_single_image(img_bgr, str(resolved_weights), imgsz, conf_thres)
             frame_slot.image(cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB), channels="RGB", width="stretch")
             if not dets:
                 chart_slot.info(
-                    f"No detections >= {conf_thres:.2f} with `{Path(weights_path).as_posix()}` at imgsz={imgsz}. "
+                    f"No detections >= {conf_thres:.2f} with `{resolved_weights.name}` at imgsz={imgsz}. "
                     "For close-up web photos, try `Inference Image Size = 480` or lower Confidence."
                 )
             badge = {"Good": "🟢 Good", "Fair": "🟡 Fair", "Poor": "🔴 Poor"}.get(summary.condition, summary.condition)
@@ -181,11 +215,16 @@ def main() -> None:
             st.session_state["last_summary"] = summarize_video([summary])
         else:
             tmp_dir = Path(tempfile.mkdtemp(prefix="rcm_dash_"))
+            log_dir = Path(tempfile.gettempdir()) / "rcm_logs"
             gps_path: Path | None = None
 
             if source_mode == "Demo Video":
-                source: str | int = str(Path("assets/sample_road.mp4"))
-                sample_gps = Path("assets/sample_gps.csv")
+                demo_vid = APP_DIR / "assets" / "sample_road.mp4"
+                if not demo_vid.exists():
+                    st.error(f"Demo video not found at {demo_vid}")
+                    return
+                source: str | int = str(demo_vid)
+                sample_gps = APP_DIR / "assets" / "sample_gps.csv"
                 if sample_gps.exists():
                     gps_path = sample_gps
             elif source_mode == "Upload Video":
@@ -204,19 +243,21 @@ def main() -> None:
             records: list[dict] = []
             summaries = []
             max_frames = 300 if source_mode == "Webcam (Local)" else None
+            cached_model = load_yolo_model(str(resolved_weights))
 
             try:
                 for annotated, summary, _dets in iter_video_monitoring(
                     source=source,
-                    weights=weights_path,
+                    weights=resolved_weights,
                     imgsz=imgsz,
                     conf=conf_thres,
                     skip_frames=skip_frames,
                     gps_csv=gps_path,
-                    log_dir="outputs/logs",
+                    log_dir=log_dir,
                     output_video=None,
                     max_frames=max_frames,
                     session_name="dashboard_run",
+                    model=cached_model,
                 ):
                     if st.session_state.get("stop_requested", False):
                         break
@@ -249,10 +290,10 @@ def main() -> None:
                     )
                     df = pd.DataFrame(records)
                     chart_slot.line_chart(df.set_index("time_s")[["severity"]], height=220)
-            except RuntimeError as exc:
+            except Exception as exc:
                 st.error(
-                    f"{exc}. Note: Local OpenCV webcam only works when running on your laptop; "
-                    "on a deployed cloud site, use **Demo Video**, **Upload Video**, or **Photo / Browser Camera**."
+                    f"Playback/Inference error: {exc}. "
+                    "Note: Local OpenCV webcam only works on your laptop; on cloud, use Demo Video, Upload Video, or Photo / Browser Camera."
                 )
                 return
 
